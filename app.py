@@ -126,29 +126,33 @@ app.title = EVENT_CONFIG.get("title", "MT Pockets Pageant Registration")
 
 # --- HELPER RENDER FUNCTIONS ---
 
-recovery_code_button = [
-    html.Label(
-        "Already paid but missing from sheet? Enter Recovery Code:",
-        className="small text-white-50 d-block mb-1"
-    ),
-    dbc.Input(
-        id="recovery-code-input",
-        type="text",
-        placeholder="Enter pageant recovery code",
-        debounce=True,
-        size="sm",
-        className="mb-2"
-    ),
-    html.Div(id="recovery-code-status", className="small mb-2"),
-    dbc.Button(
-        "Complete Registration (No Payment Required)",
-        id="recovery-submit-btn",
-        color="warning",
-        size="sm",
-        className="w-100 fw-bold text-dark",
-        style={"display": "none"}
-    )
-]
+recovery_code_block = html.Div(
+    id="recovery-code-container",
+    className="mt-3 pt-3 border-top border-secondary text-start",
+    style={"display": "none"},  # Hidden until form validation passes
+    children=[
+        html.Label(
+            "Already paid but missing from sheet? Enter Recovery Code:",
+            className="small text-white-50 d-block mb-1"
+        ),
+        dbc.Input(
+            id="recovery-code-input",
+            type="text",
+            placeholder="Enter pageant recovery code",
+            size="sm",
+            className="mb-2"
+        ),
+        html.Div(id="recovery-code-status", className="small mb-2"),
+        dbc.Button(
+            "Complete Registration (No Payment Required)",
+            id="recovery-submit-btn",
+            color="warning",
+            size="sm",
+            className="w-100 fw-bold text-dark",
+            style={"display": "none"}
+        )
+    ]
+)
 
 def render_event_info(config):
     """Renders info_sections with the first section expanded by default."""
@@ -606,7 +610,7 @@ def build_active_registration_layout():
 
                                     # Recovery Code Button
                                     html.Div(className="mt-3 pt-3 border-top border-secondary text-start",
-                                             children=recovery_code_button),
+                                             children=recovery_code_block),
 
                                     # Mount Point for PayPal Smart Payment Buttons
                                     html.Div(id="paypal-button-container", style={"minHeight": "150px"}),
@@ -882,6 +886,22 @@ def update_division_options(search):
         divisions.append({"label": "Pay Test ($1)", "value": "Pay Test ($1)"})
 
     return divisions
+
+@app.callback(
+    Output("recovery-code-container", "style"),
+    Input("payment-validation-store", "data"),
+)
+def toggle_recovery_section(validation_data):
+    base_style = {
+        "marginTop": "1rem",
+        "paddingTop": "1rem",
+        "borderTop": "1px solid var(--bs-border-color, #6c757d)",
+        "textAlign": "left",
+    }
+    is_valid = bool(validation_data and validation_data.get("is_valid"))
+    if is_valid:
+        return {**base_style, "display": "block"}
+    return {**base_style, "display": "none"}
 
 @app.callback(
     Output("recovery-code-status", "children"),
