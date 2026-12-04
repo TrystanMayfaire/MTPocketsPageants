@@ -1,7 +1,10 @@
 import io
 import re
 import os
+import sys
 import json
+import string
+import secrets
 import httplib2
 import colorsys
 from PIL import Image
@@ -504,6 +507,10 @@ def get_authorized_http(creds):
 
     return google_auth_httplib2.AuthorizedHttp(creds, http=http_client)
 
+def generate_recovery_code(prefix="MTP"):
+    suffix = "".join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(6))
+    return f"{prefix}-{suffix}"
+
 def sync_current_pageant():
     print("Authenticating with Service Account...", flush=True)
     creds = service_account.Credentials.from_service_account_file(
@@ -621,6 +628,28 @@ def sync_current_pageant():
         "form_fields": [],
         "disclaimer": None
     }
+
+    existing_config = {}
+
+    if os.path.exists(CONFIG_OUTPUT_PATH):
+        try:
+            with open(CONFIG_OUTPUT_PATH, "r", encoding="utf-8") as f:
+                existing_config = json.load(f)
+        except Exception:
+            existing_config = {}
+
+    rotate_code = "--rotate-recovery-code" in sys.argv
+    title_changed = (
+        existing_config.get("title")
+        and existing_config.get("title") != config.get("title", "")
+    )
+
+    if rotate_code or title_changed or not existing_config.get("recovery_code"):
+        config["recovery_code"] = generate_recovery_code()
+    else:
+        config["recovery_code"] = existing_config.get("recovery_code")
+
+    print(f"Active Pageant Recovery Code: {config['recovery_code']}", flush=True)
 
     ADDON_KEYWORDS = ["themewear", "talent", "photogenic", "optional", "add-on", "addon", "extra", "side award", "t-shirt", "tshirt", "fan favorite"]
     DISCLAIMER_KEYWORDS = ["agree", "disclaimer", "statement", "terms", "rules", "sportsmanship", "waiver", "refund", "bad sportsmanship"]

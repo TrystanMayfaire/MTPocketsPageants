@@ -16,7 +16,7 @@ from flask import request, jsonify, make_response, render_template_string
 from googleapiclient.http import MediaIoBaseUpload
 import dash_bootstrap_components as dbc
 from dotenv import load_dotenv
-from dash import html, dcc, Input, Output, ALL, State, MATCH, ClientsideFunction
+from dash import html, dcc, Input, Output, ALL, State, MATCH, ClientsideFunction, no_update
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "assets", "config.json")
@@ -125,6 +125,30 @@ server = app.server
 app.title = EVENT_CONFIG.get("title", "MT Pockets Pageant Registration")
 
 # --- HELPER RENDER FUNCTIONS ---
+
+recovery_code_button = [
+    html.Label(
+        "Already paid but missing from sheet? Enter Recovery Code:",
+        className="small text-white-50 d-block mb-1"
+    ),
+    dbc.Input(
+        id="recovery-code-input",
+        type="text",
+        placeholder="Enter pageant recovery code",
+        debounce=True,
+        size="sm",
+        className="mb-2"
+    ),
+    html.Div(id="recovery-code-status", className="small mb-2"),
+    dbc.Button(
+        "Complete Registration (No Payment Required)",
+        id="recovery-submit-btn",
+        color="warning",
+        size="sm",
+        className="w-100 fw-bold text-dark",
+        style={"display": "none"}
+    )
+]
 
 def render_event_info(config):
     """Renders info_sections with the first section expanded by default."""
@@ -580,6 +604,10 @@ def build_active_registration_layout():
                                     # Dynamic Status Banner
                                     html.Div(id="payment-notice-display", className="my-3"),
 
+                                    # Recovery Code Button
+                                    html.Div(className="mt-3 pt-3 border-top border-secondary text-start",
+                                             children=recovery_code_button),
+
                                     # Mount Point for PayPal Smart Payment Buttons
                                     html.Div(id="paypal-button-container", style={"minHeight": "150px"}),
 
@@ -722,10 +750,16 @@ def validate_form_and_payment(input_values, upload_contents, selected_division, 
     is_valid = len(missing_reasons) == 0
 
     if is_valid:
-        notice = html.Div([
-            html.Div("✓ Application Complete", className="badge bg-success mb-2 p-2 w-100 fs-6"),
-            html.P("Complete payment below via PayPal or Card to finalize entry.", className="small text-white-50 mb-0")
-        ])
+        if is_pay_test:
+            notice = html.Div([
+                html.Div("✓ Pay Test Mode Active ($1.00)", className="badge bg-success mb-2 p-2 w-100 fs-6"),
+                html.P("Complete payment below via PayPal.", className="small text-white-50 mb-0")
+            ])
+        else:
+            notice = html.Div([
+                html.Div("✓ Application Complete", className="badge bg-success mb-2 p-2 w-100 fs-6"),
+                html.P("Complete payment below via PayPal or Card to finalize entry.", className="small text-white-50 mb-0")
+            ])
     else:
         notice = html.Div(className="p-3 bg-dark bg-opacity-50 border border-warning rounded text-start", children=[
             html.Div("⚠️ Payment Locked", className="fw-bold text-warning small mb-1"),
@@ -848,6 +882,55 @@ def update_division_options(search):
         divisions.append({"label": "Pay Test ($1)", "value": "Pay Test ($1)"})
 
     return divisions
+
+@app.callback(
+    Output("recovery-code-status", "children"),
+    Output("recovery-submit-btn", "style"),
+    Output("paypal-button-container", "style"),
+    Input("recovery-code-input", "value"),
+)
+def handle_recovery_code_input(entered_code):
+    base_btn_style = {"width": "100%", "fontWeight": "bold"}
+    if not entered_code or not str(entered_code).strip():
+        return "", {"display": "none"}, {"minHeight": "150px", "display": "block"}
+
+    if _is_valid_recovery_code(entered_code):
+        status = html.Span("✓ Valid recovery code applied — payment bypassed.", className="text-success fw-bold")
+        btn_style = {**base_btn_style, "display": "block"}
+        return status, btn_style, {"minHeight": "0px", "display": "none"}
+
+    status = html.Span("Invalid recovery code for this event.", className="text-warning")
+    return status, {"display": "none"}, {"minHeight": "150px", "display": "block"}
+
+@app.callback(
+    Output("paypal-transaction-store", "data", allow_duplicate=True),
+    Output("recovery-code-status", "children", allow_duplicate=True),
+    Input("recovery-submit-btn", "n_clicks"),
+    State("recovery-code-input", "value"),
+    State("transaction-completed-store", "data"),
+    prevent_initial_call=True,
+)
+def handle_recovery_code_submit(n_clicks, recovery_code, is_completed):
+    if not n_clicks or is_completed:
+        return no_update, no_update
+
+    if not recovery_code or not str(recovery_code).strip():
+        return no_update, no_update
+
+    if not _is_valid_recovery_code(recovery_code):
+        return (
+            dash.no_update,
+            html.Span("Invalid recovery code for this event.", className="text-warning"),
+        )
+
+    cleaned_code = str(recovery_code).strip().upper()
+    synthetic_tx = {
+        'orderID': f"RECOVERY-{cleaned_code}",
+        'amount': f"0.00 (Recovery Code)",
+        'status': 'RECOVERY_BYPASS'
+    }
+    return synthetic_tx, html.Span("✓ Recovery code applied. Submitting registration...",
+                                   className="text-success fw-bold")
 
 # ---- GOOGLE SERVICES API HELPER FUNCTIONS ----
 
@@ -976,15 +1059,24 @@ def save_registration_to_sheet(transaction_details, form_input_data, upload_data
             break
 
     # Upload Headshot to Drive (checks all upload fields if content is present)
-    upload_drive_service = get_oauth_drive_service() or drive_service
     headshot_url = ""
-    for fid, contents in upload_data.items():
-        if contents:
-            headshot_url = upload_headshot_to_drive(
-                upload_drive_service, headshot_folder_id, contents, contestant_name
-            )
-            if headshot_url:
-                break
+    has_upload = any(contents for contents in upload_data.values())
+    if has_upload:
+        try:
+            upload_drive_service = get_oauth_drive_service()
+            if upload_drive_service:
+                for fid, contents in upload_data.items():
+                    if contents:
+                        headshot_url = upload_headshot_to_drive(
+                            upload_drive_service, headshot_folder_id, contents, contestant_name
+                        )
+                        if headshot_url:
+                            break
+            else:
+                headshot_url = "Upload Failed (OAuth Unavailable)"
+        except Exception as e:
+            print(f"Error initializing/refreshing OAuth Drive client: {e}")
+            headshot_url = "Upload Failed (OAuth Refresh Error)"
 
     # Build row mapping based on headers
     row_map = {
@@ -1134,6 +1226,12 @@ def build_paypal_order_payload(selected_division, selected_addons):
         "intent": "CAPTURE",
         "purchase_units": [purchase_unit]
     }
+
+def _is_valid_recovery_code(entered_code):
+    configured_code = str(EVENT_CONFIG.get("recovery_code", "")).strip()
+    if not configured_code or not entered_code:
+        return False
+    return str(entered_code).strip().upper() == configured_code.upper()
 
 # --- CLIENTSIDE CALLBACK: CONDITIONALLY MOUNT PAYPAL ---
 
